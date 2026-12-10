@@ -21,18 +21,47 @@ func strength(_ i: Int, count: Int) -> Float {
     let fade = max(0, min(1, t / 0.20, (Double(count - 1) / tempo - t) / 0.25))
     return Float(0.30 * fade * (0.73 + 0.27 * sin(2 * .pi * t / 1.75)))
 }
-func referenceRhythm(at t: Double) -> Double {
-    return 31 + sin(2 * .pi * t / 2.9 + 0.2)
+struct NaturalPattern {
+    private var rates: [Double]
+    private var breaths: [(start: Double, end: Double, split: Double, soft: Double, full: Double)] = []
+    let duration: Double
+
+    init(duration: Double) {
+        self.duration = duration
+        var rng = SystemRandomNumberGenerator()
+        rates = (0..<(Int(ceil(duration / 1.1)) + 2)).map { _ in
+            Double.random(in: 30...32, using: &rng)
+        }
+        var t = 0.0
+        while t <= duration {
+            let end = t + Double.random(in: 1.45...2.05, using: &rng)
+            let split = Double.random(in: 0.32...0.42, using: &rng)
+            let soft = Double.random(in: 0.30...0.38, using: &rng)
+            let full = Double.random(in: 0.50...0.57, using: &rng)
+            breaths.append((t, end, split, soft, full))
+            t = end
+        }
+    }
+
+    func rate(at t: Double) -> Double {
+        let z = t / 1.1
+        let i = Int(z)
+        let f = z - Double(i)
+        let blend = f * f * (3 - 2 * f)
+        return rates[i] * (1 - blend) + rates[i + 1] * blend
+    }
+
+    func level(at t: Double) -> Float {
+        let breath = breaths.first { t < $0.end } ?? breaths[breaths.count - 1]
+        let phase = (t - breath.start) / (breath.end - breath.start)
+        let swell = phase < breath.split
+            ? 0.43 + breath.soft * sin(.pi * phase / breath.split)
+            : 0.43 + breath.full * sin(.pi * (phase - breath.split) / (1 - breath.split))
+        let fade = max(0, min(1, t / 0.20, (duration - t) / 0.25))
+        return Float(0.30 * fade * swell)
+    }
 }
-func referenceLevel(at t: Double, duration: Double) -> Float {
-    let phase = (t / 1.75).truncatingRemainder(dividingBy: 1)
-    let swell = phase < 0.36
-        ? 0.43 + 0.35 * sin(.pi * phase / 0.36)
-        : 0.43 + 0.57 * sin(.pi * (phase - 0.36) / 0.64)
-    let fade = max(0, min(1, t / 0.20, (duration - t) / 0.25))
-    return Float(0.30 * fade * swell)
-}
-func play(probe: Bool, count: Int, reference: Bool) throws {
+func play(probe: Bool, count: Int, pattern: NaturalPattern?) throws {
     guard let handle = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW) else {
         throw DemoError(description: "MultitouchSupport unavailable.")
     }
@@ -74,11 +103,11 @@ func play(probe: Bool, count: Int, reference: Bool) throws {
     var sent = 0
     let duration = Double(count) / tempo
     var slots: [Double] = []
-    if reference {
+    if let pattern {
         var next = 0.0
         while next < duration {
             slots.append(next)
-            next += 1 / referenceRhythm(at: next)
+            next += 1 / pattern.rate(at: next)
         }
     } else {
         slots = (0..<count).map { Double($0) / tempo }
@@ -89,7 +118,7 @@ func play(probe: Bool, count: Int, reference: Bool) throws {
         if gap > 0 { Thread.sleep(forTimeInterval: gap) }
         // Skip late pulses rather than firing a backlog.
         if ProcessInfo.processInfo.systemUptime - target > 0.016 { continue }
-        let level = reference ? referenceLevel(at: offset, duration: duration) : strength(i, count: count)
+        let level = pattern?.level(at: offset) ?? strength(i, count: count)
         if level <= 0 { continue }
         let status = actuate(pulse, pointer, 0, level, 0)
         guard status == 0 else { throw DemoError(description: "macOS rejected a pulse (status \(status)); stopped.") }
@@ -127,17 +156,21 @@ do {
         }
     }
     let count = seconds * Int(tempo)
+    let pattern = reference ? NaturalPattern(duration: Double(seconds)) : nil
     if mode == "--dry-run" {
         precondition(strength(0, count: count) == 0 && strength(count - 1, count: count) < 0.0001)
         precondition((0..<count).allSatisfy { (0...0.30).contains(strength($0, count: count)) })
-        if reference {
+        if let pattern {
             let samples = (0...1000).map { Double($0) * Double(seconds) / 1000 }
-            precondition(samples.allSatisfy { (30...32).contains(referenceRhythm(at: $0)) && (0...0.30).contains(referenceLevel(at: $0, duration: Double(seconds))) })
+            precondition(samples.allSatisfy { (29.9999...32.0001).contains(pattern.rate(at: $0)) && (0...0.30).contains(pattern.level(at: $0)) })
+            precondition(pattern.level(at: 0) == 0 && pattern.level(at: Double(seconds)) == 0)
+            let rates = samples.map { pattern.rate(at: $0) }
+            print(String(format: "Sampled pulse rate: %.2f–%.2f Hz.", rates.min()!, rates.max()!))
         }
         let profile = reference ? "B: 30–32 Hz" : "A: 27 Hz"
         print("OK: \(seconds) s, \(profile) pulse rhythm, 180 Hz carrier, strength capped at 30%.")
     } else {
-        try play(probe: mode == "--probe", count: count, reference: reference)
+        try play(probe: mode == "--probe", count: count, pattern: pattern)
     }
 } catch {
     fputs("Mac Purr: \(error)\n", stderr)

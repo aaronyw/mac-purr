@@ -23,7 +23,7 @@ Rest a finger lightly on the trackpad without pressing. After building, double-c
 ./tests/smoke.sh
 ```
 
-Short bursts of a 180 Hz carrier create the tactile buzz. The default pattern varies between 30 and 32 pulses per second and swells gently. The software caps the level at 30% of the actuator API’s normalized strength range.
+Short bursts of a 180 Hz carrier create the tactile buzz. The default pattern gently wanders between 30 and 32 pulses per second. Each playback varies the breath length and strength slightly, while the 180 Hz carrier remains unchanged. The software caps the level at 30% of the actuator API’s normalized strength range.
 
 This uses the private, undocumented macOS MultitouchSupport framework and may break on a future update. Built and checked on an Apple silicon MacBook Pro running macOS 26.6.2. No support is claimed for external trackpads or other machines.
 
